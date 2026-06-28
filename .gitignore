@@ -28,6 +28,10 @@ wandb/
 .cache/
 hf_cache/
 
+# Downloaded Colab artifact zips (đã giải nén vào repo, không commit)
+*.zip
+lab22/
+
 # Env / secrets
 .env
 .env.local

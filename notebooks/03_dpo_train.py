@@ -88,30 +88,44 @@ model, tokenizer = FastLanguageModel.from_pretrained(
 )
 if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
+# Bản bnb-4bit của Unsloth thiếu chat_template -> set template Qwen2.5 (ChatML).
+if not getattr(tokenizer, 'chat_template', None):
+    try:
+        from unsloth.chat_templates import get_chat_template
+        tokenizer = get_chat_template(tokenizer, chat_template='qwen-2.5')
+    except Exception:
+        from transformers import AutoTokenizer as _AT
+        tokenizer.chat_template = _AT.from_pretrained('Qwen/Qwen2.5-3B-Instruct').chat_template
 
 # Load SFT adapter on top of base
 model = PeftModel.from_pretrained(model, str(SFT_PATH), is_trainable=True)
 print(f"Policy: {model.__class__.__name__} with SFT adapter loaded")
 
 # %%
-# Wrap policy with NEW LoRA adapter for DPO updates (don't merge SFT — keep stacked)
-# Unsloth re-applies LoRA on top of the existing PeftModel.
-model = FastLanguageModel.get_peft_model(
-    model,
-    r=16,
-    lora_alpha=32,
-    lora_dropout=0.0,
-    bias="none",
-    target_modules=[
-        "q_proj", "k_proj", "v_proj", "o_proj",
-        "gate_proj", "up_proj", "down_proj",
-    ],
-    use_gradient_checkpointing="unsloth",
-    random_state=42,
-    use_rslora=False,
-    loftq_config=None,
-)
-print(f"Trainable params (DPO LoRA): {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
+# Add a fresh LoRA for DPO updates on top of the SFT policy.
+# Nếu Unsloth báo model đã có adapter -> fallback: train tiếp adapter SFT in-place
+# (đúng hơn về mặt ngữ nghĩa và khớp cách NB4/NB5 load adapters/dpo).
+try:
+    model = FastLanguageModel.get_peft_model(
+        model,
+        r=16,
+        lora_alpha=32,
+        lora_dropout=0.0,
+        bias="none",
+        target_modules=[
+            "q_proj", "k_proj", "v_proj", "o_proj",
+            "gate_proj", "up_proj", "down_proj",
+        ],
+        use_gradient_checkpointing="unsloth",
+        random_state=42,
+        use_rslora=False,
+        loftq_config=None,
+    )
+    print("DPO LoRA added on top of SFT policy.")
+except Exception as e:
+    print(f"get_peft_model on stacked model failed -> tiếp tục train adapter SFT in-place. ({e})")
+    FastLanguageModel.for_training(model)
+print(f"Trainable params: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
 
 # %% [markdown]
 # > **Why no separate `ref_model=` argument?** Modern TRL (≥ 0.12) auto-detects

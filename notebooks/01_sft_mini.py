@@ -41,7 +41,7 @@ else:  # BIGGPU
     PER_DEVICE_BATCH = 2
     GRAD_ACCUM = 4
 
-SFT_DATASET = os.environ.get("SFT_DATASET", "5CD-AI/Vietnamese-alpaca-cleaned")
+SFT_DATASET = os.environ.get("SFT_DATASET", "bkai-foundation-models/vi-alpaca")
 SFT_SLICE = 1000
 NUM_EPOCHS = 1
 
@@ -83,6 +83,14 @@ model, tokenizer = FastLanguageModel.from_pretrained(
 # Critical for batch training — Qwen tokenizers ship without pad token.
 if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
+# Bản bnb-4bit của Unsloth thiếu chat_template -> set template Qwen2.5 (ChatML).
+if not getattr(tokenizer, 'chat_template', None):
+    try:
+        from unsloth.chat_templates import get_chat_template
+        tokenizer = get_chat_template(tokenizer, chat_template='qwen-2.5')
+    except Exception:
+        from transformers import AutoTokenizer as _AT
+        tokenizer.chat_template = _AT.from_pretrained('Qwen/Qwen2.5-3B-Instruct').chat_template
     print("Set tokenizer.pad_token = eos_token")
 
 # %%
@@ -140,7 +148,8 @@ print(f"\nSample formatted text (first 500 chars):\n{ds_formatted[0]['text'][:50
 # %%
 from trl import SFTTrainer, SFTConfig
 
-sft_config = SFTConfig(
+# max_length (TRL >=0.20) vs max_seq_length (older) — thử lần lượt cho khỏi crash theo version.
+_cfg = dict(
     output_dir=str(ADAPTER_OUT.parent / "sft-mini-checkpoints"),
     per_device_train_batch_size=PER_DEVICE_BATCH,
     gradient_accumulation_steps=GRAD_ACCUM,
@@ -154,10 +163,13 @@ sft_config = SFTConfig(
     bf16=torch.cuda.is_bf16_supported(),
     fp16=not torch.cuda.is_bf16_supported(),
     seed=42,
-    max_length=MAX_LEN,
     dataset_text_field="text",
     report_to="none",
 )
+try:
+    sft_config = SFTConfig(max_length=MAX_LEN, **_cfg)
+except TypeError:
+    sft_config = SFTConfig(max_seq_length=MAX_LEN, **_cfg)
 
 trainer = SFTTrainer(
     model=model,

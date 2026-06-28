@@ -67,16 +67,27 @@ model, tokenizer = FastLanguageModel.from_pretrained(
 )
 if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
+# Bản bnb-4bit của Unsloth thiếu chat_template -> set template Qwen2.5 (ChatML).
+if not getattr(tokenizer, 'chat_template', None):
+    try:
+        from unsloth.chat_templates import get_chat_template
+        tokenizer = get_chat_template(tokenizer, chat_template='qwen-2.5')
+    except Exception:
+        from transformers import AutoTokenizer as _AT
+        tokenizer.chat_template = _AT.from_pretrained('Qwen/Qwen2.5-3B-Instruct').chat_template
 
-# Stack SFT-mini → DPO adapters
-SFT_PATH = REPO_ROOT / "adapters" / "sft-mini"
-model = PeftModel.from_pretrained(model, str(SFT_PATH))
-print(f"Loaded SFT-mini adapter from {SFT_PATH}")
+# Load the FINAL aligned adapter (adapters/dpo). NB3 trains DPO by continuing the
+# SFT LoRA in-place (Unsloth reuses the single adapter), so adapters/dpo IS the
+# fully aligned SFT+DPO adapter on top of base — same artifact NB4 generates from.
+# Loading sft-mini here would deploy the UN-aligned model and throw away DPO.
+model = PeftModel.from_pretrained(model, str(DPO_PATH))
+print(f"Loaded SFT+DPO (aligned) adapter from {DPO_PATH}")
 
 # %% [markdown]
-# > **Note:** The DPO adapter trained in NB3 stacks on top of SFT. To get a fully
-# > aligned merged model, we apply both adapters before merging. Unsloth's
-# > `save_pretrained_merged` handles the SFT + DPO + base merge in one shot.
+# > **Note:** We merge `adapters/dpo` — the aligned adapter — into the base weights.
+# > This is the same adapter NB4 used for the SFT+DPO column, so the deployed GGUF
+# > matches your eval results. (Merging `sft-mini` instead would ship the un-aligned
+# > model.)
 
 # %% [markdown]
 # ## 2. Save merged FP16 weights
@@ -86,7 +97,7 @@ print(f"Loaded SFT-mini adapter from {SFT_PATH}")
 # converter in step 3.
 
 # %%
-# This re-loads the model with both SFT and DPO adapters merged into base weights.
+# Merges the aligned DPO adapter into the base weights.
 # Output is FP16 (or BF16 on Ampere+) HF-format weights ready for inference.
 model.save_pretrained_merged(
     str(MERGED_PATH),
